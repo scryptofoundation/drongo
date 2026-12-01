@@ -95,7 +95,8 @@ public class PSBT {
 
     /** Why signatures that fail under Luckycoin's signature hash are refused, added to the message of the failure */
     public static final String LUCKYCOIN_SIGNATURE_RULE = "Luckycoin signatures commit to its chain id from block 276500 on (replay protection). A signer "
-            + "that signs with Bitcoin's rule, as hardware wallets do, makes signatures Luckycoin nodes reject, so this PSBT cannot be used.";
+            + "that signs with Bitcoin's rule, as hardware wallets do, makes signatures Luckycoin nodes reject, so this PSBT cannot be used. Sign it "
+            + "with a software keystore, a smart card (Satochip, Keycard, Tapsigner) or Sparrow-Scrypt Mobile in air-gapped mode instead.";
 
     private static final Logger log = LoggerFactory.getLogger(PSBT.class);
 
@@ -904,6 +905,9 @@ public class PSBT {
             if(sigHash != null && sigHash != SigHash.ALL && sigHash != SigHash.DEFAULT) {
                 throw new PSBTProofException("Silent payment outputs require SIGHASH_ALL signatures only. Input at index " + input.getIndex() + " has sighash type: " + sigHash);
             }
+            if(input.getUtxo() != null && SilentPaymentUtils.isInvalidSegwitOutput(input.getUtxo().getScript())) {
+                throw new PSBTProofException("Silent payment outputs cannot be paid by a transaction spending a segwit version 2 or higher output. Input at index " + input.getIndex() + " spends one");
+            }
         }
 
         Set<HashIndex> outpoints = getPsbtInputs().stream()
@@ -1444,6 +1448,8 @@ public class PSBT {
             psbtOutput.setSilentPaymentAddress(null);
             psbtOutput.setSilentPaymentLabel(null);
             psbtOutput.setDnssecProof(null);
+            psbtOutput.setRedeemScript(null);
+            psbtOutput.setWitnessScript(null);
         }
 
         return publicCopy;
