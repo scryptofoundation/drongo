@@ -1955,7 +1955,7 @@ public class PSBTTest {
 
         TransactionParameters params = new TransactionParameters(List.of(new PriorityUtxoSelector(800006)), Collections.emptyList(),
                 List.of(new Payment(wallet.getAddress(addressNode), "test", 500_000L, false)), Collections.emptyList(),
-                Collections.emptySet(), 10.0d, 1.0d, 1.0d, null, 800006, false, false, true, (w, utxos, outputs, vSize, rate) -> 0L);
+                Collections.emptySet(), 10.0d, 1.0d, 1.0d, null, 800006, false, false, true, (w, utxos, outputs, rate, standardFee) -> standardFee);
         WalletTransaction walletTransaction = wallet.createWalletTransaction(params);
 
         //The PSBT constructor shuffles outputs, so every local copy here must be the same PSBT

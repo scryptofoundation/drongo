@@ -123,7 +123,35 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
         return getMasterWallet().getName();
     }
 
+    //The default derivation paths carry the coin's SLIP-44 type, and only mainnet asks for the coin to build them. Whatever reads them for
+    //this wallet does so under the wallet's own coin, not the coin the calling thread happens to resolve: a background thread has none,
+    //and the focused coin is not always this wallet's.
+    private com.sparrowwallet.drongo.Coin beginOwnCoinScope() {
+        com.sparrowwallet.drongo.Coin ownCoin = ownCoin();
+        //A wallet with no coin of its own follows the caller, exactly as before: its scope is set again as it stands, and nothing is asked
+        //of a thread that has none (which is only ever asked on mainnet)
+        return com.sparrowwallet.drongo.Coin.beginScope(ownCoin != null ? ownCoin : com.sparrowwallet.drongo.Coin.getScoped());
+    }
+
+    //The coin recorded for this wallet or for its master, never the calling thread's
+    private com.sparrowwallet.drongo.Coin ownCoin() {
+        if(coin != null) {
+            return coin;
+        }
+
+        return !isMasterWallet() && getMasterWallet() != null ? getMasterWallet().ownCoin() : null;
+    }
+
     public Wallet addChildWallet(StandardAccount standardAccount) {
+        com.sparrowwallet.drongo.Coin previousCoin = beginOwnCoinScope();
+        try {
+            return addChildWalletUnderOwnCoin(standardAccount);
+        } finally {
+            com.sparrowwallet.drongo.Coin.endScope(previousCoin);
+        }
+    }
+
+    private Wallet addChildWalletUnderOwnCoin(StandardAccount standardAccount) {
         Wallet childWallet = this.copy();
 
         if(!isMasterWallet()) {
@@ -209,6 +237,15 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
      * across wallets restored from the same seed.
      */
     public Wallet addMwebChildWallet() {
+        com.sparrowwallet.drongo.Coin previousCoin = beginOwnCoinScope();
+        try {
+            return addMwebChildWalletUnderOwnCoin();
+        } finally {
+            com.sparrowwallet.drongo.Coin.endScope(previousCoin);
+        }
+    }
+
+    private Wallet addMwebChildWalletUnderOwnCoin() {
         Wallet childWallet = this.copy();
 
         if(!isMasterWallet()) {
@@ -504,6 +541,15 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
     }
 
     public int getAccountIndex() {
+        com.sparrowwallet.drongo.Coin previousCoin = beginOwnCoinScope();
+        try {
+            return getAccountIndexUnderOwnCoin();
+        } finally {
+            com.sparrowwallet.drongo.Coin.endScope(previousCoin);
+        }
+    }
+
+    private int getAccountIndexUnderOwnCoin() {
         int index = -1;
 
         for(Keystore keystore : getKeystores()) {
@@ -1452,14 +1498,12 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
             throw new InsufficientFundsException("Not enough combined value in all available UTXOs to send a transaction to send the provided payments at the user set fee" + (params.fee() == null ? " rate" : ""));
         }
 
-        long noChangeFeeIncrease = 0;
-        long changeFeeIncrease = 0;
-
         while(true) {
             List<Map<BlockTransactionHashIndex, WalletNode>> selectedUtxoSets = selectInputSets(params, availableTxos, valueRequiredAmt);
             Map<BlockTransactionHashIndex, WalletNode> selectedUtxos = new LinkedHashMap<>();
             selectedUtxoSets.forEach(selectedUtxos::putAll);
             long totalSelectedAmt = selectedUtxos.keySet().stream().mapToLong(BlockTransactionHashIndex::getValue).sum();
+            if(scriptType == MWEB) selectedUtxoSets = List.of(selectedUtxos);
             int numSets = selectedUtxoSets.size();
             List<Payment> txPayments = new ArrayList<>(params.payments());
             List<WalletTransaction.Output> outputs = new ArrayList<>();
@@ -1522,11 +1566,12 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
                 outputs.add(new WalletTransaction.NonAddressOutput(output));
             }
 
-            if(scriptType == MWEB && params.getFirstSendMaxPayment().isPresent() &&
-                    txPayments.stream().noneMatch(payment -> payment instanceof WalletNodePayment)) {
+            var needMwebChange = scriptType == MWEB && txPayments.stream().noneMatch(payment -> payment instanceof WalletNodePayment);
+            if(needMwebChange && params.getFirstSendMaxPayment().isPresent()) {
                 var node = getFreshNode(getChangeKeyPurpose());
                 var output = transaction.addOutput(0, node.getOutputScript());
                 outputs.add(new WalletTransaction.ChangeOutput(output, node, 0L));
+                needMwebChange = false;
             }
 
             double noChangeVSize = WalletTransaction.getVirtualSize(transaction, outputs);
@@ -1537,8 +1582,7 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
                 noChangeFeeRequiredAmt++;
             }
 
-            noChangeFeeIncrease += params.feeEstimator().calcFeeIncrease(this, selectedUtxos, outputs, noChangeVSize, params.feeRate());
-            noChangeFeeRequiredAmt += noChangeFeeIncrease;
+            noChangeFeeRequiredAmt = params.feeEstimator().calcFee(this, selectedUtxos, outputs, params.feeRate(), noChangeFeeRequiredAmt);
 
             //If sending all selected utxos, set the recipient amount to equal to total of those utxos less the no change fee
             long maxSendAmt = totalSelectedAmt - noChangeFeeRequiredAmt;
@@ -1575,7 +1619,7 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
             long costOfChangeAmt = getCostOfChange(noChangeFeeRate, params.longTermFeeRate());
             long dustThresholdAmt = getDustThreshold(changeOutput, Transaction.DUST_RELAY_TX_FEE);
             long minChangeAmt = Math.max(costOfChangeAmt, dustThresholdAmt);
-            if(setChangeAmts.stream().allMatch(amt -> amt > minChangeAmt) || (numSets > 1 && differenceAmt / noChangeVSize > noChangeFeeRate * 2)) {
+            if(needMwebChange || setChangeAmts.stream().allMatch(amt -> amt > minChangeAmt) || (numSets > 1 && differenceAmt / noChangeVSize > noChangeFeeRate * 2)) {
                 //Change output is required, determine new fee once change output has been added
                 double changeVSize = noChangeVSize + changeOutput.getLength() * numSets;
                 long changeFeeRequiredAmt = params.getRequiredFeeAmount(getCoin().getFeeSize(changeVSize));
@@ -1585,7 +1629,17 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
                 while(changeFeeRequiredAmt % numSets > 0) {
                     changeFeeRequiredAmt++;
                 }
-                changeFeeRequiredAmt += changeFeeIncrease;
+
+                //A silent payments wallet has no change node (its change goes to its own change address), and no MWEB side for the estimator to price
+                WalletNode changeNode = policyType == PolicyType.SINGLE_SP ? null : getFreshNode(getChangeKeyPurpose());
+                if(changeNode != null) {
+                    var outputs2 = new ArrayList<>(outputs);
+                    for(Long setChangeAmt : setChangeAmts) {
+                        var output = new TransactionOutput(null, setChangeAmt, changeNode.getOutputScript());
+                        outputs2.add(new WalletTransaction.ChangeOutput(output, changeNode, setChangeAmt));
+                    }
+                    changeFeeRequiredAmt = params.feeEstimator().calcFee(this, selectedUtxos, outputs2, params.feeRate(), changeFeeRequiredAmt);
+                }
 
                 //Add change output(s)
                 Map<WalletNode, Long> changeMap = new LinkedHashMap<>();
@@ -1598,7 +1652,6 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
                         outputs.add(new WalletTransaction.SilentPaymentChangeOutput(output, changeSilentPayment));
                     }
                 } else {
-                    WalletNode changeNode = getFreshNode(getChangeKeyPurpose());
                     while(txExcludedChangeNodes.contains(changeNode)) {
                         changeNode = getFreshNode(getChangeKeyPurpose(), changeNode);
                     }
@@ -1610,10 +1663,6 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
                     }
                 }
 
-                var feeIncrease = params.feeEstimator().calcFeeIncrease(this, selectedUtxos, outputs, changeVSize, params.feeRate());
-                changeFeeIncrease += feeIncrease;
-                if(feeIncrease > 0) continue;
-
                 if(setChangeAmts.stream().anyMatch(amt -> amt < minChangeAmt)) {
                     //The new fee has meant that one of the change outputs is now dust. We pay too high a fee without change, but change is dust when added.
                     //Recomputed rather than reusing noChangeVSize above, the change outputs having since been added
@@ -1623,7 +1672,18 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
                     } else {
                         //Maxmize efficiency. Increase value required from inputs and try again.
                         valueRequiredAmt = totalSelectedAmt + 1;
-                        continue;
+                        if(scriptType != MWEB) {
+                            //Outside MWEB a change output below the minimum is dust that would not relay, so with nothing more to select the build fails
+                            continue;
+                        }
+                        //An MWEB transaction has no dust rule: where no more can be selected, the small change is kept
+                        try {
+                            if(setChangeAmts.stream().noneMatch(amt -> amt < 0)) {
+                                selectInputSets(params, availableTxos, valueRequiredAmt);
+                            }
+                            continue;
+                        } catch(InsufficientFundsException _) {
+                        }
                     }
                 }
 
@@ -2797,6 +2857,15 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
     }
 
     public void checkWallet() throws InvalidWalletException {
+        com.sparrowwallet.drongo.Coin previousCoin = beginOwnCoinScope();
+        try {
+            checkWalletUnderOwnCoin();
+        } finally {
+            com.sparrowwallet.drongo.Coin.endScope(previousCoin);
+        }
+    }
+
+    private void checkWalletUnderOwnCoin() throws InvalidWalletException {
         if(policyType == null) {
             throw new InvalidWalletException("No policy type specified");
         }
@@ -2874,6 +2943,15 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
     }
 
     public Optional<ScriptType> getOtherScriptTypeMatchingDerivation(String derivationPath) {
+        com.sparrowwallet.drongo.Coin previousCoin = beginOwnCoinScope();
+        try {
+            return getOtherScriptTypeMatchingDerivationUnderOwnCoin(derivationPath);
+        } finally {
+            com.sparrowwallet.drongo.Coin.endScope(previousCoin);
+        }
+    }
+
+    private Optional<ScriptType> getOtherScriptTypeMatchingDerivationUnderOwnCoin(String derivationPath) {
         if(Boolean.TRUE.toString().equals(System.getProperty(ALLOW_DERIVATIONS_MATCHING_OTHER_SCRIPT_TYPES_PROPERTY))) {
             return Optional.empty();
         }
@@ -2886,6 +2964,15 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
     }
 
     public boolean derivationMatchesAnotherNetwork(String derivationPath) {
+        com.sparrowwallet.drongo.Coin previousCoin = beginOwnCoinScope();
+        try {
+            return derivationMatchesAnotherNetworkUnderOwnCoin(derivationPath);
+        } finally {
+            com.sparrowwallet.drongo.Coin.endScope(previousCoin);
+        }
+    }
+
+    private boolean derivationMatchesAnotherNetworkUnderOwnCoin(String derivationPath) {
         if(Boolean.TRUE.toString().equals(System.getProperty(ALLOW_DERIVATIONS_MATCHING_OTHER_NETWORKS_PROPERTY))) {
             return false;
         }

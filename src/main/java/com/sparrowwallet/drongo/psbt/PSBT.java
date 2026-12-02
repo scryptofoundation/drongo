@@ -334,6 +334,16 @@ public class PSBT {
                     case STATE_GLOBALS:
                         currentState = STATE_INPUTS;
                         parseGlobalEntries(globalEntries);
+                        //No inputs or no outputs is something only an MWEB transaction has, where its kernels carry it. Without a kernel
+                        //such a PSBT is truncated or malformed
+                        if(kernels == 0) {
+                            if(inputCount != null && inputCount == 0) {
+                                throw new PSBTParseException("PSBT input count must be at least one");
+                            }
+                            if(outputCount != null && outputCount == 0) {
+                                throw new PSBTParseException("PSBT output count must be at least one");
+                            }
+                        }
                         if (inputs == 0) {
                             currentState = STATE_OUTPUTS;
                             if (outputs == 0) {
@@ -727,8 +737,9 @@ public class PSBT {
         //since some implementations write a four byte value here rather than the compact size uint BIP370 specifies. The two forms
         //coincide below 253 only - above that this reads the leading byte of the four byte form, and the map count check rejects it.
         VarInt varIntCount = new VarInt(Arrays.copyOf(entry.getData(), 9), 0);
-        if(varIntCount.value < 1) {
-            throw new PSBTParseException("PSBT " + type + " count must be at least one");
+        //Zero is accepted here and judged once the kernel count is known (see parse)
+        if(varIntCount.value < 0) {
+            throw new PSBTParseException("PSBT " + type + " count is out of range");
         }
 
         return varIntCount.value;
