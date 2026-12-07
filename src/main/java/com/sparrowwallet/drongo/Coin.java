@@ -92,6 +92,22 @@ public enum Coin {
      * params() and catching. Support is statically known, so it should not be discovered by exception.
      */
     /**
+     * The text this coin's own node puts in front of a message before signing it (strMessageMagic or MESSAGE_MAGIC in
+     * its source, read 2026-12-07). A signature made over another coin's header does not verify.
+     */
+    public String getSignedMessageHeader() {
+        return switch(this) {
+            case LITECOIN -> "Litecoin Signed Message:\n";
+            case DOGECOIN -> "Dogecoin Signed Message:\n";
+            case PEPECOIN -> "Pepecoin Signed Message:\n";
+            case LUCKYCOIN -> "Luckycoin Signed Message:\n";
+            case BELLSCOIN -> "Bells Signed Message:\n";
+            case DINGOCOIN -> "Dingocoin Signed Message:\n";
+            case JUNKCOIN -> "Junkcoin Signed Message:\n";
+        };
+    }
+
+    /**
      * The coins offered on the given network, in declaration order. Test mode switches every coin at once, so
      * pickers use this rather than values(): a coin with no verified (or no live) testnet is not offered there.
      */
@@ -163,7 +179,10 @@ public enum Coin {
                         ExtendedKey.Header.xprv, ExtendedKey.Header.xpub, 176, 9332);
                 case TESTNET -> new ChainParams(111, "mn", 58, "Q", "tltc", "tltcsp", "tltcspscan", "tltcspspend", "tmweb",
                         ExtendedKey.Header.tprv, ExtendedKey.Header.tpub, 239, 19332);
-                case REGTEST -> new ChainParams(111, "mn", 196, "2", "rltc", "rltcsp", "tltcspscan", "tltcspspend", "tmweb",
+                //P2SH 58 as on testnet: Litecoin Core's regtest writes script addresses with SCRIPT_ADDRESS2 (58, "Q")
+                //and only reads the older 196 ("2"). With 196 here, a nested segwit address the node reported was
+                //rejected as invalid and the payment never reached the wallet on a node connection.
+                case REGTEST -> new ChainParams(111, "mn", 58, "Q", "rltc", "rltcsp", "tltcspscan", "tltcspspend", "tmweb",
                         ExtendedKey.Header.tprv, ExtendedKey.Header.tpub, 239, 19443);
                 case SIGNET -> new ChainParams(111, "mn", 196, "2", "tb", "tsp", "tspscan", "tspspend", "tmweb",
                         ExtendedKey.Header.tprv, ExtendedKey.Header.tpub, 239, 38332);

@@ -660,7 +660,20 @@ public class ECKey {
     }
 
     public String signMessage(String message, ScriptType scriptType, ECDSAHashSigner ecdsaHashSigner) {
-        byte[] data = formatMessageForSigning(message);
+        return signMessage(message, scriptType, BITCOIN_SIGNED_MESSAGE_HEADER, ecdsaHashSigner);
+    }
+
+    /**
+     * Signs a text message under a coin's own header (see Coin.getSignedMessageHeader), so that the coin's node and
+     * other wallets verify it. The two argument form keeps Bitcoin's header, which protocols such as BIP129 and
+     * Auth47 require.
+     */
+    public String signMessage(String message, ScriptType scriptType, String messageHeader) {
+        return signMessage(message, scriptType, messageHeader, this::signEcdsa);
+    }
+
+    public String signMessage(String message, ScriptType scriptType, String messageHeader, ECDSAHashSigner ecdsaHashSigner) {
+        byte[] data = formatMessageForSigning(message, messageHeader);
         Sha256Hash hash = Sha256Hash.twiceOf(data);
         ECDSASignature sig = ecdsaHashSigner.sign(hash);
         byte recId = findRecoveryId(hash, sig);
@@ -704,6 +717,13 @@ public class ECKey {
      * @throws SignatureException If the public key could not be recovered or if there was a signature format error.
      */
     public static ECKey signedMessageToKey(String message, String signatureBase64, boolean electrumFormat) throws SignatureException {
+        return signedMessageToKey(message, signatureBase64, electrumFormat, BITCOIN_SIGNED_MESSAGE_HEADER);
+    }
+
+    /**
+     * As {@link ECKey#signedMessageToKey(String, String, boolean)}, for a message signed under a coin's own header.
+     */
+    public static ECKey signedMessageToKey(String message, String signatureBase64, boolean electrumFormat, String messageHeader) throws SignatureException {
         byte[] signatureEncoded;
         try {
             signatureEncoded = Base64.getDecoder().decode(signatureBase64);
@@ -711,7 +731,7 @@ public class ECKey {
             // This is what you get back from Bouncy Castle if base64 doesn't decode :(
             throw new SignatureException("Could not decode base64", e);
         }
-        byte[] messageBytes = formatMessageForSigning(message);
+        byte[] messageBytes = formatMessageForSigning(message, messageHeader);
         // Note that the C++ code doesn't actually seem to specify any character encoding. Presumably it's whatever
         // JSON-SPIRIT hands back. Assume UTF-8 for now.
         Sha256Hash messageHash = Sha256Hash.twiceOf(messageBytes);
@@ -757,7 +777,14 @@ public class ECKey {
      * signature is not the same as this one, throws a SignatureException.
      */
     public void verifyMessage(String message, String signatureBase64) throws SignatureException {
-        ECKey key = ECKey.signedMessageToKey(message, signatureBase64, false);
+        verifyMessage(message, signatureBase64, BITCOIN_SIGNED_MESSAGE_HEADER);
+    }
+
+    /**
+     * As {@link ECKey#verifyMessage(String, String)}, for a message signed under a coin's own header.
+     */
+    public void verifyMessage(String message, String signatureBase64, String messageHeader) throws SignatureException {
+        ECKey key = ECKey.signedMessageToKey(message, signatureBase64, false, messageHeader);
         if(!key.pub.equals(pub)) {
             throw new SignatureException("Signature did not match for message");
         }
@@ -931,17 +958,18 @@ public class ECKey {
      * The string that prefixes all text messages signed using Bitcoin keys.
      */
     private static final String BITCOIN_SIGNED_MESSAGE_HEADER = "Bitcoin Signed Message:\n";
-    private static final byte[] BITCOIN_SIGNED_MESSAGE_HEADER_BYTES = BITCOIN_SIGNED_MESSAGE_HEADER.getBytes(StandardCharsets.UTF_8);
 
     /**
      * <p>Given a textual message, returns a byte buffer formatted as follows:</p>
      * <p>{@code [24] "Bitcoin Signed Message:\n" [message.length as a varint] message}</p>
+     * <p>with the given header in place of Bitcoin's, and its length in place of 24.</p>
      */
-    private static byte[] formatMessageForSigning(String message) {
+    private static byte[] formatMessageForSigning(String message, String messageHeader) {
         try {
+            byte[] headerBytes = messageHeader.getBytes(StandardCharsets.UTF_8);
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            bos.write(BITCOIN_SIGNED_MESSAGE_HEADER_BYTES.length);
-            bos.write(BITCOIN_SIGNED_MESSAGE_HEADER_BYTES);
+            bos.write(headerBytes.length);
+            bos.write(headerBytes);
             byte[] messageBytes = message.getBytes(StandardCharsets.UTF_8);
             VarInt size = new VarInt(messageBytes.length);
             bos.write(size.encode());
