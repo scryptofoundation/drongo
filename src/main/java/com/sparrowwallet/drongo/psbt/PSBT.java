@@ -701,6 +701,12 @@ public class PSBT {
                 if(!output.isMwebSane()) {
                     throw new PSBTParseException("MWEB output is not sane in PSBTv2");
                 }
+                //A signed output is taken into the transaction as it is, and an address beside it is not part of what was signed. It would be
+                //shown as where the output pays, so a signed output that pays someone else could be passed off as the wallet's own change.
+                //No writer keeps the address once the output is signed, so one that arrives with both is refused
+                if(output.isFinalized() && output.getMwebStealthAddress() != null) {
+                    throw new PSBTParseException("PSBT_OUT_MWEB_STEALTH_ADDRESS is not allowed on a signed MWEB output");
+                }
             } else if(getPsbtVersion() >= 2) {
                 if(output.amount() == null) {
                     throw new PSBTParseException("PSBT_OUT_AMOUNT is required in PSBTv2");
@@ -1050,6 +1056,29 @@ public class PSBT {
         }
 
         return true;
+    }
+
+    /**
+     * Whether an MWEB output or kernel of this PSBT is already signed. A signer leaves a signed output as it is and the transaction is built from
+     * that output's commitment, so the amount beside it in the PSBT is not part of what was signed, and neither is any address. A PSBT that
+     * arrives with these parts signed by someone else can therefore show one payment and make another, and is not one to add a signature to.
+     *
+     * @return true if any MWEB output or kernel carries a signature
+     */
+    public boolean hasSignedMwebParts() {
+        for(PSBTOutput psbtOutput : getPsbtOutputs()) {
+            if(psbtOutput.isMweb() && psbtOutput.isFinalized()) {
+                return true;
+            }
+        }
+
+        for(PSBTKernel psbtKernel : getPsbtKernels()) {
+            if(psbtKernel.isFinalized()) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public void copyFinalizedFields(PSBT finalizedPsbt) {
