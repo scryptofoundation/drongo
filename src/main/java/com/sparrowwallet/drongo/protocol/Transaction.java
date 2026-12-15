@@ -22,9 +22,14 @@ public class Transaction extends ChildMessage {
     public static final long SATOSHIS_PER_BITCOIN = 100 * 1000 * 1000L;
     public static final long MAX_SATOSHIS = MAX_BITCOIN * SATOSHIS_PER_BITCOIN;
 
-    /** The most satoshis one output, or one transaction, may carry on the chain in scope. MAX_SATOSHIS is Litecoin's (see Coin.getMaxMoney) */
+    /**
+     * The most satoshis one output, or one transaction, may carry on the chain in scope. MAX_SATOSHIS is Litecoin's (see Coin.getMaxMoney).
+     * On a thread with no coin scope this goes by the coin in front and never throws, unlike Coin.get(): it is a sanity limit, no address
+     * or key comes from it, and verifying a transaction asked for no coin before.
+     */
     public static long getMaxSatoshis() {
-        return Coin.get().getMaxMoney() * SATOSHIS_PER_BITCOIN;
+        Coin scoped = Coin.getScoped();
+        return (scoped != null ? scoped : Coin.getGlobal()).getMaxMoney() * SATOSHIS_PER_BITCOIN;
     }
     public static final long MAX_BLOCK_LOCKTIME = 500000000L;
     public static final int WITNESS_SCALE_FACTOR = 4;

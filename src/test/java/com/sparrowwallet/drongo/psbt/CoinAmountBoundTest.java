@@ -12,6 +12,8 @@ import com.sparrowwallet.drongo.uri.BitcoinURI;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.util.concurrent.atomic.AtomicReference;
+
 /**
  * The largest amount a transaction may carry is each chain's own (MAX_MONEY in its amount.h), not Litecoin's 84 million for all of them.
  * A Dogecoin payment from a large holder routinely leaves change of more than 84 million DOGE in the same transaction.
@@ -118,6 +120,32 @@ public class CoinAmountBoundTest {
         Assertions.assertThrows(PSBTParseException.class, () -> scoped(Coin.LITECOIN, () -> new PSBT(psbt, false)));
     }
 
+    @Test
+    public void aTransactionIsVerifiedOnAThreadWithNoCoinScope() throws Exception {
+        //Verifying a transaction asked for no coin before the limit became the coin's. Off the foreground thread, where the packaged app
+        //refuses to guess the coin, the limit goes by the coin in front: it is a sanity check, and no address is derived from it
+        Coin.set(Coin.DOGECOIN);
+        Coin.setForegroundThread(Thread.currentThread());
+        Coin.setStrictScoping(true);
+        try {
+            AtomicReference<Throwable> thrown = new AtomicReference<>();
+            Thread thread = new Thread(() -> {
+                try {
+                    payment(90_000_000L * COIN).verify();
+                } catch(Throwable t) {
+                    thrown.set(t);
+                }
+            }, "coin-amount-bound-test");
+            thread.start();
+            thread.join();
+
+            Assertions.assertNull(thrown.get(), "Verifying on an unscoped thread must not fail for want of a coin scope");
+        } finally {
+            Coin.setStrictScoping(false);
+            Coin.setForegroundThread(null);
+            Coin.set(Coin.LITECOIN);
+        }
+    }
     /** A PSBT spending the first output of a previous transaction that pays the given amounts. */
     private static byte[] spendOf(long... previousOutputValues) {
         return spend(0, 12345L, previousOutputValues);
