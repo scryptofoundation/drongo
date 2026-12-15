@@ -23,6 +23,15 @@ public class MwebUtils {
                 ScriptType.MWEB.getHashFromScript(out.getScript()));
     }
 
+    /**
+     * Puts the account keys (global xpubs) of the PSBT that was sent to the MWEB daemon back into the PSBT it answered with. The daemon
+     * returns each with the four bytes of its master fingerprint in the opposite order, and has no cause to change them.
+     */
+    public static void psbtKeepAccountKeys(PSBT sent, PSBT answer) {
+        answer.getExtendedPublicKeys().clear();
+        answer.getExtendedPublicKeys().putAll(sent.getExtendedPublicKeys());
+    }
+
     public static void psbtCopy(PSBT psbt, PSBT psbt2) {
         var inputs = psbt.getPsbtInputs();
         var inputs2 = psbt2.getPsbtInputs();
