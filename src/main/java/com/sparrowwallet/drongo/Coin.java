@@ -506,6 +506,22 @@ public enum Coin {
             case LITECOIN, DINGOCOIN, BELLSCOIN, JUNKCOIN, LUCKYCOIN -> 0L;
         };
     }
+
+    /**
+     * The most whole coins one output, or one transaction, may carry on this chain. A sanity limit on amounts read from outside
+     * (a PSBT, a payment request), so it follows the chain's own MAX_MONEY where that is higher than Litecoin's:
+     * dogecoin/dogecoin, pepecoinppc/pepecoin and dingocoin/dingocoin src/amount.h, 10,000,000,000; Nintondo/bellscoinV3
+     * src/consensus/amount.h, 500,000,000; litecoin-project/litecoin src/amount.h, 84,000,000.
+     * Luckycoin's own limit is lower (20,000,000, LuckycoinFoundation/Luckycoin) and so is Junkcoin's (54,000,000,
+     * junkcoin-foundation/junkcoin-core). They keep the 84,000,000 every coin had here, so nothing that was read before is refused.
+     */
+    public long getMaxMoney() {
+        return switch(this) {
+            case DOGECOIN, PEPECOIN, DINGOCOIN -> 10000000000L;
+            case BELLSCOIN -> 500000000L;
+            case LITECOIN, LUCKYCOIN, JUNKCOIN -> 84000000L;
+        };
+    }
     /**
      * Confirmations a coinbase output needs before it can be spent, judged by the height of the block that mined it.
      * From each chain's chainparams (nCoinbaseMaturity, with Dogecoin's switch to 240 at its Digishield height 145000);

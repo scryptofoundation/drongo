@@ -187,7 +187,7 @@ public class BitcoinURI {
 
                 try {
                     long amount = new BigDecimal(valueToken.replace(',', '.')).movePointRight(SMALLEST_UNIT_EXPONENT).longValueExact();
-                    if(amount > MAX_BITCOIN * SATOSHIS_PER_BITCOIN) {
+                    if(amount > getMaxSatoshis()) {
                         throw new BitcoinURIParseException("Maximum amount exceeded");
                     }
                     if(amount < 0) {

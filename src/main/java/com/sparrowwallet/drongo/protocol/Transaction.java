@@ -1,5 +1,6 @@
 package com.sparrowwallet.drongo.protocol;
 
+import com.sparrowwallet.drongo.Coin;
 import com.sparrowwallet.drongo.Utils;
 import com.sparrowwallet.drongo.address.Address;
 import com.sparrowwallet.drongo.crypto.ECKey;
@@ -20,6 +21,11 @@ public class Transaction extends ChildMessage {
     public static final long MAX_BITCOIN = 84 * 1000 * 1000L;
     public static final long SATOSHIS_PER_BITCOIN = 100 * 1000 * 1000L;
     public static final long MAX_SATOSHIS = MAX_BITCOIN * SATOSHIS_PER_BITCOIN;
+
+    /** The most satoshis one output, or one transaction, may carry on the chain in scope. MAX_SATOSHIS is Litecoin's (see Coin.getMaxMoney) */
+    public static long getMaxSatoshis() {
+        return Coin.get().getMaxMoney() * SATOSHIS_PER_BITCOIN;
+    }
     public static final long MAX_BLOCK_LOCKTIME = 500000000L;
     public static final int WITNESS_SCALE_FACTOR = 4;
     public static final int DEFAULT_SEGWIT_FLAG = 1;
@@ -550,6 +556,7 @@ public class Transaction extends ChildMessage {
             outpoints.add(input.getOutpoint());
         }
 
+        long maxSatoshis = getMaxSatoshis();
         long valueOut = 0L;
         for(TransactionOutput output : outputs) {
             long value = output.getValue();
@@ -561,12 +568,12 @@ public class Transaction extends ChildMessage {
             } catch(ArithmeticException e) {
                 throw new VerificationException.ExcessiveValue();
             }
-            if(value > MAX_SATOSHIS) {
+            if(value > maxSatoshis) {
                 throw new VerificationException.ExcessiveValue();
             }
         }
 
-        if(valueOut > MAX_SATOSHIS) {
+        if(valueOut > maxSatoshis) {
             throw new VerificationException.ExcessiveValue();
         }
 

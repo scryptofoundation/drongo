@@ -142,7 +142,7 @@ public class PSBTOutput {
                         throw new PSBTParseException("PSBT output amount must be 8 bytes");
                     }
                     long outputAmount = Utils.readInt64(entry.getData(), 0);
-                    if(outputAmount < 0 || outputAmount > Transaction.MAX_SATOSHIS) {
+                    if(outputAmount < 0 || outputAmount > Transaction.getMaxSatoshis()) {
                         throw new PSBTParseException("PSBT output amount is out of range: " + outputAmount);
                     }
                     this.amount = outputAmount;
