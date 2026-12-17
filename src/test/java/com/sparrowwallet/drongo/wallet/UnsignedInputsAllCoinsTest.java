@@ -353,6 +353,81 @@ public class UnsignedInputsAllCoinsTest {
         }
     }
 
+    /**
+     * BIP341 commits a Taproot key path signature to the annex, the last witness element where there are two or more and it starts with 0x50. The
+     * values are from a BIP341 signature message written separately from the BIP text (a short Python script, not drongo's code), for a fixed
+     * two-input transaction spending two Taproot outputs; the hashes without an annex agree as well, so both paths are anchored.
+     */
+    @Test
+    public void taprootSignatureHashCommitsToTheAnnexAsBip341Says() {
+        Transaction transaction = new Transaction(Utils.hexToBytes("020000000211111111111111111111111111111111111111111111111111111111111111110000000000"
+                + "fdffffff22222222222222222222222222222222222222222222222222222222222222220100000000fdffffff0150c30000000000001600143333333333333333333333"
+                + "33333333333333333300000000"));
+        List<TransactionOutput> spentOutputs = List.of(
+                new TransactionOutput(null, 100000L, Utils.hexToBytes("5120" + "44".repeat(32))),
+                new TransactionOutput(null, 200000L, Utils.hexToBytes("5120" + "55".repeat(32))));
+        byte[] annex = Utils.hexToBytes("50616e6e6578");
+        String[] withAnnex = {"e68a05b8177078053cad0ec61f0f349744f087b11b0015a7c9bc8e785d99143b", "133229545a32962b2ef2134a7f3f6f3d151d46a1699796bb2d8d562eac1463b7"};
+        String[] withoutAnnex = {"a816a238c69293c7c6d86e04f03594b06153ecc27735ab439c57b546a94f193f", "412dbfbce12f34e03e094dfa65f63cb36e119567174c7f5380406e8676d0de10"};
+        for(int i = 0; i < 2; i++) {
+            Assertions.assertEquals(withAnnex[i], Utils.bytesToHex(transaction.hashForTaprootSignature(spentOutputs, i, false, null, SigHash.DEFAULT, annex).getBytes()), "input " + i + " with the annex");
+            Assertions.assertEquals(withoutAnnex[i], Utils.bytesToHex(transaction.hashForTaprootSignature(spentOutputs, i, false, null, SigHash.DEFAULT, null).getBytes()), "input " + i + " without");
+        }
+    }
+
+    /**
+     * A key path spend that carries an annex is valid on chain (nonstandard, but a miner may include it), and its signature covers the annex. The
+     * check must hash it with the annex, or it calls the wallet's own spend unsigned; and dropping the annex the signature covers makes it no signature.
+     */
+    @Test
+    public void taprootKeyPathSpendWithAnAnnexIsAccepted() throws Exception {
+        Coin scope = Coin.beginScope(Coin.LITECOIN);
+        try {
+            Wallet wallet = buildWallet(Coin.LITECOIN, PolicyType.SINGLE_HD, ScriptType.P2TR);
+            fund(wallet, 0);
+            fund(wallet, 1);
+            Transaction signed = signedSpend(wallet);
+            Function<Sha256Hash, Transaction> lookup = txid -> body(wallet, txid);
+            Map<Script, WalletNode> scripts = wallet.getWalletOutputScripts();
+            Map<TransactionInput, WalletNode> nodes = wallet.getSigningNodes(signed, lookup, scripts);
+            List<TransactionOutput> spentOutputs = new ArrayList<>();
+            for(TransactionInput input : signed.getInputs()) {
+                spentOutputs.add(body(wallet, input.getOutpoint().getHash()).getOutputs().get((int)input.getOutpoint().getIndex()));
+            }
+
+            byte[] annex = Utils.hexToBytes("50616e6e6578");
+            Transaction annexed = new Transaction(signed.bitcoinSerialize());
+            List<byte[]> signatures = new ArrayList<>();
+            for(int i = 0; i < annexed.getInputs().size(); i++) {
+                Sha256Hash hash = annexed.hashForTaprootSignature(spentOutputs, i, false, null, SigHash.DEFAULT, annex);
+                ECKey key = wallet.getKeystores().getFirst().getKey(nodes.get(signed.getInputs().get(i)));
+                signatures.add(key.getTweakedOutputKey().sign(hash, SigHash.DEFAULT, TransactionSignature.Type.SCHNORR).encodeToBitcoin());
+            }
+            for(int i = 0; i < annexed.getInputs().size(); i++) {
+                annexed.getInputs().get(i).setWitness(new TransactionWitness(annexed, List.of(signatures.get(i), annex)));
+            }
+            annexed = new Transaction(annexed.bitcoinSerialize());
+            Assertions.assertEquals(signed.getTxId(), annexed.getTxId(), "the annex is witness data");
+            assertAccepted(wallet, annexed, "key path with an annex");
+            Assertions.assertEquals(Set.of(), wallet.getUnsignedInputs(annexed, lookup, scripts, HEIGHT + 1), "key path with an annex, mined");
+
+            Transaction annexDropped = new Transaction(annexed.bitcoinSerialize());
+            for(int i = 0; i < annexDropped.getInputs().size(); i++) {
+                annexDropped.getInputs().get(i).setWitness(new TransactionWitness(annexDropped, List.of(signatures.get(i))));
+            }
+            assertFlagged(wallet, new Transaction(annexDropped.bitcoinSerialize()), "signatures over an annex the spend no longer carries");
+
+            //An element that does not start with 0x50 is no annex: with two elements it is not a key path spend, and its signature is not the wallet's
+            Transaction notAnnex = new Transaction(signed.bitcoinSerialize());
+            for(int i = 0; i < notAnnex.getInputs().size(); i++) {
+                notAnnex.getInputs().get(i).setWitness(new TransactionWitness(notAnnex, List.of(signatures.get(i), Utils.hexToBytes("51616e6e6578"))));
+            }
+            assertFlagged(wallet, new Transaction(notAnnex.bitcoinSerialize()), "a second element that is no annex");
+        } finally {
+            Coin.endScope(scope);
+        }
+    }
+
     private static Transaction editEachScriptSig(Transaction transaction, java.util.function.UnaryOperator<List<ScriptChunk>> edit) {
         Transaction edited = new Transaction(transaction.bitcoinSerialize());
         for(TransactionInput input : edited.getInputs()) {

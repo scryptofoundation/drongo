@@ -2032,7 +2032,7 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
                     for(TransactionSignature signature : signatures) {
                         Sha256Hash hash = sigHashes.computeIfAbsent(signature.sighashFlags, sigHashType -> {
                             if(signingWallet.getScriptType() == P2TR) {
-                                return transaction.hashForTaprootSignature(spentOutputs, txInput.getIndex(), !P2TR.isScriptType(signingScript), signingScript, sigHashType, null);
+                                return transaction.hashForTaprootSignature(spentOutputs, txInput.getIndex(), !P2TR.isScriptType(signingScript), signingScript, sigHashType, getTaprootAnnex(txInput));
                             } else if(txInput.hasWitness()) {
                                 return transaction.hashForWitnessSignature(txInput.getIndex(), signingScript.getProgram(), spentTxo.getValue(), sigHashType, sigHashPrefix);
                             } else {
@@ -2167,6 +2167,22 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
         }
 
         return signatures;
+    }
+
+    /**
+     * The annex of a Taproot input as BIP341 defines it: with two or more witness elements, the last one where it starts with 0x50. A key path
+     * signature commits to it, so a spend carrying one (valid on chain, though not relayed by default) is hashed with it. Null where there is none.
+     */
+    static byte[] getTaprootAnnex(TransactionInput txInput) {
+        if(!txInput.hasWitness()) {
+            return null;
+        }
+        List<byte[]> pushes = txInput.getWitness().getPushes();
+        if(pushes.size() < 2) {
+            return null;
+        }
+        byte[] last = pushes.getLast();
+        return last.length > 0 && last[0] == 0x50 ? last : null;
     }
 
     private List<TransactionOutput> getSpentOutputs(Transaction transaction, Function<Sha256Hash, Transaction> inputTransactions) {
