@@ -53,6 +53,16 @@ public class TokenTransferTest {
     }
 
     @Test
+    public void unicodeEscapesTakeOnlyAsciiHexDigits() {
+        //JSON (and JSON.parse in the indexers) reads only 0-9, a-f and A-F after \\u: a fullwidth or Arabic-Indic digit makes the text
+        //invalid there, so it must not be read as a transfer here either
+        Assertions.assertEquals(Optional.of(new TokenTransfer.Parsed("ltc-20", "transfer", "lite", "100")),
+                parseText("{\"p\":\"ltc-20\",\"op\":\"transfer\",\"tick\":\"\\u006Cite\",\"amt\":\"100\"}"));
+        Assertions.assertTrue(parseText("{\"p\":\"ltc-20\",\"op\":\"transfer\",\"tick\":\"\\u\uFF10\uFF10\uFF16Cite\",\"amt\":\"100\"}").isEmpty());
+        Assertions.assertTrue(parseText("{\"p\":\"ltc-20\",\"op\":\"transfer\",\"tick\":\"\\u\u0660\u0660\u0666Cite\",\"amt\":\"100\"}").isEmpty());
+    }
+
+    @Test
     public void bodyMatchesLiveInscriptions() throws IOException {
         Assertions.assertArrayEquals(fixture("drc20-transfer.txt"), TokenTransfer.body(TokenProtocol.DRC20, "dogx", "59"));
         Assertions.assertArrayEquals(fixture("ltc20-transfer.txt"), TokenTransfer.body(TokenProtocol.LTC20, "3333", "100"));

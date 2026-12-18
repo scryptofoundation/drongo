@@ -194,7 +194,9 @@ public final class TokenTransfer {
                         }
                         int code = 0;
                         for(int j = i; j < i + 4; j++) {
-                            int digit = Character.digit(s.charAt(j), 16);
+                            //ASCII hex only, as JSON and the indexers read it: Character.digit also takes fullwidth and other scripts' digits
+                            char h = s.charAt(j);
+                            int digit = h >= '0' && h <= '9' ? h - '0' : h >= 'a' && h <= 'f' ? h - 'a' + 10 : h >= 'A' && h <= 'F' ? h - 'A' + 10 : -1;
                             if(digit < 0) {
                                 throw new IllegalArgumentException("Bad escape");
                             }
