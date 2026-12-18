@@ -365,7 +365,10 @@ public class NetworkSignedSpendsTest {
                     assertFlagged(wallet, transaction, lookup, walletOutputScripts, null, spend + " by the mainnet tip rule");
                     assertFlagged(wallet, transaction, lookup, walletOutputScripts, Coin.LUCKYCOIN_CHAIN_ID_HEIGHT, spend + " as if mined at 276500");
                 } else {
-                    assertFlagged(wallet, transaction, lookup, walletOutputScripts, Coin.LUCKYCOIN_CHAIN_ID_HEIGHT - 1, spend + " as if mined at 276499");
+                    //A server saying it was mined at 276499 does not get it judged by the old rule: its lock time is above that height, so consensus
+                    //could not have mined it there, and it is judged by the chain id rule it was signed by
+                    Assertions.assertTrue(transaction.getLocktime() >= Coin.LUCKYCOIN_CHAIN_ID_HEIGHT - 1, spend + " lock time");
+                    assertAccepted(wallet, transaction, lookup, walletOutputScripts, Coin.LUCKYCOIN_CHAIN_ID_HEIGHT - 1, spend + " claimed at 276499");
                 }
             }
         } finally {
@@ -414,6 +417,10 @@ public class NetworkSignedSpendsTest {
             Transaction funding1 = UnsignedInputsAllCoinsTest.fund(wallet, 1);
             //Signed by the old rule, as a test chain wallet below the height signs: the keys and scripts are the same on every network
             PSBT psbt = UnsignedInputsAllCoinsTest.spendPsbt(wallet);
+            //Locked below the height it is said to be mined at, as consensus requires of it there
+            psbt.getTransaction().setLocktime(276300);
+            psbt.setFallbackLocktime(276300L);
+            Assertions.assertEquals(276300L, psbt.getTransaction().getLocktime());
             wallet.setNetwork(Network.TESTNET);
             wallet.setStoredBlockHeight(1000);
             wallet.sign(psbt);
@@ -452,6 +459,58 @@ public class NetworkSignedSpendsTest {
         } finally {
             Coin.endScope(scope);
         }
+    }
+
+    /**
+     * Two more ways a height the server reports is shown not to be the real one, so that the old rule is not used. A spend of an output the wallet does
+     * not hold cannot be checked against what it spends. And consensus mines a transaction whose lock time is a height, with an input that does not
+     * finish it, only in a block above that height: the app sets the lock time to the tip it signed at, so a spend made after 276500 can never have been
+     * mined below it, whatever the server says.
+     */
+    @Test
+    public void luckycoinOldRuleNeedsEverySpentTransactionHeldAndALockTimeBelowTheHeight() throws Exception {
+        Coin scope = Coin.beginScope(Coin.LUCKYCOIN);
+        try {
+            Wallet wallet = UnsignedInputsAllCoinsTest.buildWallet(Coin.LUCKYCOIN, PolicyType.SINGLE_HD, ScriptType.P2PKH);
+            Transaction funding = UnsignedInputsAllCoinsTest.fund(wallet, 0);
+            wallet.setStoredBlockHeight(1_200_000);
+            hold(wallet, funding, 276000);
+            int claimed = 276400;
+
+            Transaction consistent = spending(List.of(funding.getTxId()), 276300, 0xfffffffdL);
+            Assertions.assertArrayEquals(new byte[0], wallet.getSigHashPrefix(consistent, claimed), "consistent: the old rule");
+
+            //It also spends an output of a transaction the wallet does not hold
+            Transaction foreign = spending(List.of(funding.getTxId(), Sha256Hash.of(new byte[] {9, 9})), 276300, 0xfffffffdL);
+            Assertions.assertArrayEquals(LUCKYCOIN_CHAIN_ID, wallet.getSigHashPrefix(foreign, claimed), "a spent transaction not held");
+
+            //Its lock time is a height at or above the one claimed for its block
+            Transaction lockedAbove = spending(List.of(funding.getTxId()), 1_199_990, 0xfffffffdL);
+            Assertions.assertArrayEquals(LUCKYCOIN_CHAIN_ID, wallet.getSigHashPrefix(lockedAbove, claimed), "lock time above the height");
+            Transaction lockedAt = spending(List.of(funding.getTxId()), claimed, 0xfffffffdL);
+            Assertions.assertArrayEquals(LUCKYCOIN_CHAIN_ID, wallet.getSigHashPrefix(lockedAt, claimed), "lock time at the height");
+            //A lock time every input finishes is not enforced, and one in seconds says nothing of the height
+            Transaction finalInputs = spending(List.of(funding.getTxId()), 1_199_990, 0xffffffffL);
+            Assertions.assertArrayEquals(new byte[0], wallet.getSigHashPrefix(finalInputs, claimed), "lock time not enforced");
+            Transaction lockedInSeconds = spending(List.of(funding.getTxId()), 1_700_000_000L, 0xfffffffdL);
+            Assertions.assertArrayEquals(new byte[0], wallet.getSigHashPrefix(lockedInSeconds, claimed), "lock time in seconds");
+        } finally {
+            Coin.endScope(scope);
+        }
+    }
+
+    //Heights of the transactions the old rule Luckycoin spend spends, from luckyscan.org: the spend at 276462 (lock time 276460) spends an output mined at 276206
+    private static final Map<Sha256Hash, Integer> SPENT_HEIGHTS = Map.of(
+            Sha256Hash.wrap("a03c05969aebac370207e938657b632370a5d310f8411d6326f470470dc87423"), 276206);
+
+    private static Transaction spending(List<Sha256Hash> spent, long locktime, long sequence) {
+        Transaction transaction = new Transaction();
+        for(Sha256Hash txid : spent) {
+            transaction.addInput(txid, 0, new Script(new byte[0])).setSequenceNumber(sequence);
+        }
+        transaction.addOutput(1000L, ScriptType.P2PKH.getOutputScript(ATTACKER_HASH));
+        transaction.setLocktime(locktime);
+        return transaction;
     }
 
     private static void hold(Wallet wallet, Transaction transaction, int height) {
@@ -707,6 +766,11 @@ public class NetworkSignedSpendsTest {
             Script spentScript = lookup.apply(input.getOutpoint().getHash()).getOutputs().get((int)input.getOutpoint().getIndex()).getScript();
             Assertions.assertTrue(scriptType.isScriptType(spentScript), spend + " input " + i + " spends a " + scriptType.getName() + " output");
             walletOutputScripts.putIfAbsent(spentScript, new WalletNode(wallet, KeyPurpose.RECEIVE, i));
+            //The wallet holds what it spends, as a synced wallet does: Luckycoin's old rule is taken only for a spend of transactions it holds
+            Integer spentHeight = SPENT_HEIGHTS.get(input.getOutpoint().getHash());
+            if(spentHeight != null) {
+                hold(wallet, lookup.apply(input.getOutpoint().getHash()), spentHeight);
+            }
         }
 
         return wallet;

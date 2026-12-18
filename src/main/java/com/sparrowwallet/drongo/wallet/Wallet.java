@@ -679,9 +679,11 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
     /**
      * The bytes before each signature hash preimage of the given transaction, said to be mined at the given height. A height only the server reports
      * must not choose a weaker rule than the chain now has: where the chain needs Luckycoin's chain id (see getSigHashPrefix()) but the height is below
-     * the one it starts at, the old rule is used only if the height is consistent with what this wallet knows, at or above the height of every
-     * transaction it spends that the wallet holds, and not above the tip the wallet has synced to. Otherwise the transaction is judged by the chain
-     * id rule.
+     * the one it starts at, the old rule is used only if the height is consistent with what this wallet knows: the wallet holds every transaction it
+     * spends, each mined at or below that height, the height is not above the tip the wallet has synced to, and the transaction's lock time allows a
+     * block at that height. Consensus mines a transaction locked to a height, with an input that does not finish it, only above that height, and the
+     * app locks what it signs to the tip it signed at, so a spend made after the chain id began cannot be put below it by any server. Otherwise the
+     * transaction is judged by the chain id rule.
      *
      * @param transaction The transaction to be judged
      * @param blockHeight The height of the block said to hold it, or null, zero or below where it is unconfirmed
@@ -702,11 +704,17 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
         if(tip != null && blockHeight > tip) {
             return current;
         }
+        boolean lockTimeEnforced = false;
         for(TransactionInput input : transaction.getInputs()) {
+            //A transaction the wallet does not hold gives no height to check the claim against
             BlockTransaction spent = getWalletTransaction(input.getOutpoint().getHash());
-            if(spent != null && (spent.getHeight() <= 0 || spent.getHeight() > blockHeight)) {
+            if(spent == null || spent.getHeight() <= 0 || spent.getHeight() > blockHeight) {
                 return current;
             }
+            lockTimeEnforced |= input.getSequenceNumber() != TransactionInput.SEQUENCE_LOCKTIME_DISABLED;
+        }
+        if(lockTimeEnforced && transaction.getLocktime() < Transaction.MAX_BLOCK_LOCKTIME && transaction.getLocktime() >= blockHeight) {
+            return current;
         }
 
         return atHeight;
