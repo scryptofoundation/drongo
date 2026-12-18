@@ -483,6 +483,16 @@ public class NetworkSignedSpendsTest {
             //It also spends an output of a transaction the wallet does not hold
             Transaction foreign = spending(List.of(funding.getTxId(), Sha256Hash.of(new byte[] {9, 9})), 276300, 0xfffffffdL);
             Assertions.assertArrayEquals(LUCKYCOIN_CHAIN_ID, wallet.getSigHashPrefix(foreign, claimed), "a spent transaction not held");
+            //Unless the caller knows its height, as a restored wallet does of a transaction reported in the same pass, but only at or below the claim
+            Sha256Hash other = Sha256Hash.of(new byte[] {9, 9});
+            Map<Sha256Hash, Integer> reported = Map.of(funding.getTxId(), 276000, other, 276100);
+            Assertions.assertArrayEquals(new byte[0], wallet.getSigHashPrefix(foreign, claimed, reported::get), "spent heights given");
+            Assertions.assertArrayEquals(LUCKYCOIN_CHAIN_ID, wallet.getSigHashPrefix(foreign, claimed, Map.of(funding.getTxId(), 276000, other, 276401)::get),
+                    "a spent height above the claim");
+            Assertions.assertArrayEquals(LUCKYCOIN_CHAIN_ID, wallet.getSigHashPrefix(foreign, claimed, Map.of(funding.getTxId(), 276000)::get),
+                    "a spent height not given");
+            Assertions.assertArrayEquals(LUCKYCOIN_CHAIN_ID, wallet.getSigHashPrefix(lockedAboveFor(funding), claimed, reported::get),
+                    "given heights do not lift the lock time rule");
 
             //Its lock time is a height at or above the one claimed for its block
             Transaction lockedAbove = spending(List.of(funding.getTxId()), 1_199_990, 0xfffffffdL);
@@ -502,6 +512,10 @@ public class NetworkSignedSpendsTest {
     //Heights of the transactions the old rule Luckycoin spend spends, from luckyscan.org: the spend at 276462 (lock time 276460) spends an output mined at 276206
     private static final Map<Sha256Hash, Integer> SPENT_HEIGHTS = Map.of(
             Sha256Hash.wrap("a03c05969aebac370207e938657b632370a5d310f8411d6326f470470dc87423"), 276206);
+
+    private static Transaction lockedAboveFor(Transaction funding) {
+        return spending(List.of(funding.getTxId()), 1_199_990, 0xfffffffdL);
+    }
 
     private static Transaction spending(List<Sha256Hash> spent, long locktime, long sequence) {
         Transaction transaction = new Transaction();

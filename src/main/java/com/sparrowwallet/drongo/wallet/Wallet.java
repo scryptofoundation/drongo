@@ -677,18 +677,27 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
     }
 
     /**
+     * As below, with the heights of the transactions it spends from what this wallet holds
+     */
+    public byte[] getSigHashPrefix(Transaction transaction, Integer blockHeight) {
+        return getSigHashPrefix(transaction, blockHeight, null);
+    }
+
+    /**
      * The bytes before each signature hash preimage of the given transaction, said to be mined at the given height. A height only the server reports
      * must not choose a weaker rule than the chain now has: where the chain needs Luckycoin's chain id (see getSigHashPrefix()) but the height is below
-     * the one it starts at, the old rule is used only if the height is consistent with what this wallet knows: the wallet holds every transaction it
-     * spends, each mined at or below that height, the height is not above the tip the wallet has synced to, and the transaction's lock time allows a
+     * the one it starts at, the old rule is used only if the height is consistent with what this wallet knows: every transaction it spends has a height
+     * (spentHeights), each at or below that height, the height is not above the tip the wallet has synced to, and the transaction's lock time allows a
      * block at that height. Consensus mines a transaction locked to a height, with an input that does not finish it, only above that height, and the
      * app locks what it signs to the tip it signed at, so a spend made after the chain id began cannot be put below it by any server. Otherwise the
      * transaction is judged by the chain id rule.
      *
      * @param transaction The transaction to be judged
      * @param blockHeight The height of the block said to hold it, or null, zero or below where it is unconfirmed
+     * @param spentHeights Returns the height of a transaction it spends, or null where it is not known: the wallet's own record, or the height a
+     *                     transaction is reported at in the same pass, as a restored wallet first learns its history
      */
-    public byte[] getSigHashPrefix(Transaction transaction, Integer blockHeight) {
+    public byte[] getSigHashPrefix(Transaction transaction, Integer blockHeight, Function<Sha256Hash, Integer> spentHeights) {
         byte[] current = getSigHashPrefix();
         if(blockHeight == null || blockHeight <= 0) {
             return current;
@@ -706,9 +715,9 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
         }
         boolean lockTimeEnforced = false;
         for(TransactionInput input : transaction.getInputs()) {
-            //A transaction the wallet does not hold gives no height to check the claim against
-            BlockTransaction spent = getWalletTransaction(input.getOutpoint().getHash());
-            if(spent == null || spent.getHeight() <= 0 || spent.getHeight() > blockHeight) {
+            //A transaction of no known height gives nothing to check the claim against
+            Integer spentHeight = spentHeights != null ? spentHeights.apply(input.getOutpoint().getHash()) : getHeldHeight(input.getOutpoint().getHash());
+            if(spentHeight == null || spentHeight <= 0 || spentHeight > blockHeight) {
                 return current;
             }
             lockTimeEnforced |= input.getSequenceNumber() != TransactionInput.SEQUENCE_LOCKTIME_DISABLED;
@@ -718,6 +727,11 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
         }
 
         return atHeight;
+    }
+
+    private Integer getHeldHeight(Sha256Hash txid) {
+        BlockTransaction held = getWalletTransaction(txid);
+        return held == null ? null : held.getHeight();
     }
 
     public PolicyType getPolicyType() {
@@ -1991,7 +2005,7 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
      * where any transaction spent by the inputs is unknown, since its signature hash commits to all of their outputs
      */
     public Map<TransactionInput, Map<TransactionSignature, Keystore>> getSignedKeystores(Transaction transaction, Function<Sha256Hash, Transaction> inputTransactions) {
-        return getSignedKeystores(transaction, inputTransactions, getSigningNodes(transaction, inputTransactions), null);
+        return getSignedKeystores(transaction, inputTransactions, getSigningNodes(transaction, inputTransactions), null, null);
     }
 
     /**
@@ -2004,11 +2018,12 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
      */
     public Map<TransactionInput, Map<TransactionSignature, Keystore>> getSignedKeystores(Transaction transaction, Integer blockHeight) {
         Function<Sha256Hash, Transaction> inputTransactions = this::getWalletTransactionBody;
-        return getSignedKeystores(transaction, inputTransactions, getSigningNodes(transaction, inputTransactions), blockHeight);
+        return getSignedKeystores(transaction, inputTransactions, getSigningNodes(transaction, inputTransactions), blockHeight, null);
     }
 
     private Map<TransactionInput, Map<TransactionSignature, Keystore>> getSignedKeystores(Transaction transaction, Function<Sha256Hash, Transaction> inputTransactions,
-                                                                                         Map<TransactionInput, WalletNode> signingNodes, Integer blockHeight) {
+                                                                                         Map<TransactionInput, WalletNode> signingNodes, Integer blockHeight,
+                                                                                         Function<Sha256Hash, Integer> spentHeights) {
         Map<TransactionInput, Map<TransactionSignature, Keystore>> signedKeystores = new LinkedHashMap<>();
 
         boolean anyTaproot = signingNodes.values().stream().anyMatch(node -> node.getWallet().getScriptType() == P2TR);
@@ -2034,7 +2049,7 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
                 Script signingScript = getSigningScript(txInput, spentTxo);
                 List<TransactionSignature> signatures = getSignatures(txInput, signingWallet.getScriptType());
                 Map<Byte, Sha256Hash> sigHashes = new HashMap<>();
-                byte[] sigHashPrefix = getSigHashPrefix(transaction, blockHeight);
+                byte[] sigHashPrefix = getSigHashPrefix(transaction, blockHeight, spentHeights);
 
                 for(ECKey sigPublicKey : keystoreKeysForNode.keySet()) {
                     for(TransactionSignature signature : signatures) {
@@ -2105,8 +2120,17 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
      */
     public Set<TransactionInput> getUnsignedInputs(Transaction transaction, Function<Sha256Hash, Transaction> inputTransactions, Map<Script, WalletNode> walletOutputScripts,
                                                    Integer blockHeight) {
+        return getUnsignedInputs(transaction, inputTransactions, walletOutputScripts, blockHeight, null);
+    }
+
+    /**
+     * As above, with the heights of the transactions it spends given (see getSigHashPrefix(Transaction, Integer, Function)), or taken from what this
+     * wallet holds where null
+     */
+    public Set<TransactionInput> getUnsignedInputs(Transaction transaction, Function<Sha256Hash, Transaction> inputTransactions, Map<Script, WalletNode> walletOutputScripts,
+                                                   Integer blockHeight, Function<Sha256Hash, Integer> spentHeights) {
         Map<TransactionInput, WalletNode> signingNodes = getSigningNodes(transaction, inputTransactions, walletOutputScripts);
-        Map<TransactionInput, Map<TransactionSignature, Keystore>> signedKeystores = getSignedKeystores(transaction, inputTransactions, signingNodes, blockHeight);
+        Map<TransactionInput, Map<TransactionSignature, Keystore>> signedKeystores = getSignedKeystores(transaction, inputTransactions, signingNodes, blockHeight, spentHeights);
         Set<TransactionInput> unsignedInputs = new LinkedHashSet<>();
         for(Map.Entry<TransactionInput, WalletNode> entry : signingNodes.entrySet()) {
             Map<TransactionSignature, Keystore> signatures = signedKeystores.get(entry.getKey());
