@@ -172,6 +172,9 @@ public class PSBTInput {
                 case PSBT_IN_NON_WITNESS_UTXO:
                     entry.checkOneByteKey();
                     Transaction nonWitnessTx = new Transaction(entry.getData());
+                    if(nonWitnessTx.isMweb()) {
+                        throw new PSBTParseException("Hash of provided non witness utxo transaction cannot be worked out from its content at index " + index);
+                    }
                     nonWitnessTx.verify();
                     Sha256Hash inputHash = nonWitnessTx.calculateTxId(false);
                     Sha256Hash outpointHash = getPrevTxid();

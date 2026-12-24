@@ -1,6 +1,9 @@
 package com.sparrowwallet.drongo.psbt;
 
 import com.sparrowwallet.drongo.Utils;
+import com.sparrowwallet.drongo.protocol.Script;
+import com.sparrowwallet.drongo.protocol.Sha256Hash;
+import com.sparrowwallet.drongo.protocol.Transaction;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -75,6 +78,24 @@ public class MwebSignedPartsTest {
 
         Assertions.assertTrue(reread.hasSignedMwebParts());
         Assertions.assertNull(reread.getPsbtOutputs().getFirst().getMwebStealthAddress());
+    }
+
+    @Test
+    public void anMwebPsbtWithAPreviousTransactionIsWrittenAndReadAgain() throws PSBTParseException {
+        Transaction previous = new Transaction();
+        previous.addInput(Sha256Hash.of(new byte[] {1}), 0, new Script(new byte[0]));
+        previous.addOutput(101_000L, new Script(Utils.hexToBytes("0014" + "33".repeat(20))));
+        byte[] input = map(
+                entry(PSBTInput.PSBT_IN_NON_WITNESS_UTXO, Utils.bytesToHex(previous.bitcoinSerialize())),
+                entry(PSBTInput.PSBT_IN_PREVIOUS_TXID, Utils.bytesToHex(previous.getTxId().getReversedBytes())),
+                entry(PSBTInput.PSBT_IN_OUTPUT_INDEX, "00000000"));
+        PSBT psbt = parse(List.of(input, mwebInput()), List.of(unsignedOutput(10_000L, OWN_ADDRESS)), List.of(unsignedKernel()));
+        PSBT reread = new PSBT(psbt.serialize(), false);
+
+        Assertions.assertEquals(2, reread.getPsbtInputs().size());
+        Assertions.assertEquals(101_000L, reread.getPsbtInputs().getFirst().getUtxo().getValue());
+        Assertions.assertEquals(psbt.getFee(), reread.getFee());
+        Assertions.assertArrayEquals(psbt.serialize(), reread.serialize());
     }
 
     private static PSBT parse(List<byte[]> inputs, List<byte[]> outputs, List<byte[]> kernels) throws PSBTParseException {
